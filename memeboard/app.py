@@ -15,6 +15,9 @@ BACK, CARD, LIT = "#16181d", "#23262e", "#3a2f5c"
 TEXT, DIM = "#eceef2", "#9aa0ac"
 GOOD, WARN, BAD = "#4ade80", "#fbbf24", "#f87171"
 FONT = "Segoe UI"
+ICON = Path(__file__).with_name("icon.ico")
+MUTEX = "MemeBoard-single-copy"
+APP_ID = "Kotoal.MemeBoard"  # The shortcut has the same one, so the taskbar joins them.
 
 
 class App:
@@ -33,6 +36,7 @@ class App:
         self.save_job = None
 
         root.title("MemeBoard")
+        root.iconbitmap(default=str(ICON))
         root.configure(bg=BACK, padx=16, pady=14)
         root.resizable(False, False)
         self._style()
@@ -311,20 +315,30 @@ class App:
             self.root.destroy()
 
 
+def show_running():
+    """Brings the window that is already open to the front."""
+    user32 = ctypes.WinDLL("user32")
+    user32.FindWindowW.restype = ctypes.c_void_p
+    window = ctypes.c_void_p(user32.FindWindowW("TkTopLevel", "MemeBoard"))
+    if window:
+        if user32.IsIconic(window):
+            user32.ShowWindow(window, 9)  # SW_RESTORE
+        user32.SetForegroundWindow(window)
+
+
 def main():
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.CreateMutexW.restype = ctypes.c_void_p
-    lock = kernel32.CreateMutexW(None, False, "MemeBoard-single-copy")
-    already_running = ctypes.get_last_error() == 183
+    lock = kernel32.CreateMutexW(None, False, MUTEX)
+    if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
+        show_running()
+        return
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(1)
     except OSError:
         pass
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     root = tk.Tk()
-    if already_running:
-        root.withdraw()
-        messagebox.showinfo("MemeBoard", "Программа уже открыта.")
-        return
     App(root)
     root.mainloop()
     del lock

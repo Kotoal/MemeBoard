@@ -1,3 +1,6 @@
-from memeboard.app import main
+from memeboard import app, installer
 
-main()
+if installer.needed():
+    installer.main()
+else:
+    app.main()

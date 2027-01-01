@@ -12,10 +12,14 @@
 
 ## Установка
 
-1. Установи [Python 3.11 или новее](https://www.python.org/downloads/), отметь «Add python.exe to PATH».
-2. Установи [VB-CABLE](https://vb-audio.com/Cable/): распакуй архив и запусти `VBCABLE_Setup_x64.exe` от имени администратора.
-3. Проверь «Параметры → Система → Звук»: VB-CABLE может сделать себя основным устройством. Верни там свои наушники и микрофон.
-4. Скачай этот проект и запусти `start.bat`. В первый раз он сам поставит нужные библиотеки.
+1. Скачай **[MemeBoard-Setup.exe](https://github.com/Kotoal/MemeBoard/releases/latest/download/MemeBoard-Setup.exe)** и открой его.
+2. Нажми **«Установить и запустить»**. Когда Windows спросит разрешение, нажми «Да».
+
+Всё остальное установщик сделает сам: поставит программу, ярлык на рабочий стол и виртуальный микрофон [VB-CABLE](https://vb-audio.com/Cable/), скачав его с официального сайта. Python не нужен. Подходит для Windows 10 и 11 (64 бита).
+
+Если Windows покажет синее окно «Система Windows защитила ваш компьютер», нажми «Подробнее» → «Выполнить в любом случае». Так бывает с программами без платной цифровой подписи. Не хочешь доверять готовому файлу — собери его сам, код открыт (см. ниже).
+
+Чтобы обновить программу, закрой её и запусти новый установщик. Чтобы удалить, закрой её и удали папку `%LOCALAPPDATA%\Programs\MemeBoard` и ярлыки. VB-CABLE удаляется своим установщиком, кнопка «Remove Driver».
 
 ## Как пользоваться
 
@@ -38,23 +42,27 @@
 | Клавиши мешают печатать цифры | Сними галочку «Клавиши включены» |
 | В Discord мемы обрезаются | Выключи в Discord шумоподавление |
 
-Проверить громкость и задержку (сначала закрой MemeBoard):
-
-```
-.venv\Scripts\python check_audio.py
-```
-
 Программа добавляет к голосу около 0,1 секунды задержки. Почти вся она приходится на Windows и VB-CABLE.
 
 ## Для разработчиков
 
-- `memeboard/core.py` — загрузка, смешивание и ограничение звука, без устройств.
-- `memeboard/engine.py` — микрофон, виртуальный кабель и наушники.
-- `memeboard/hotkeys.py` — клавиши, `memeboard/app.py` — окно, `memeboard/config.py` — настройки.
+Нужен Python 3.11 или новее и [VB-CABLE](https://vb-audio.com/Cable/).
 
-```
-.venv\Scripts\python -m pip install pytest
-.venv\Scripts\python -m pytest tests
-```
+- `start.bat` запускает программу из исходников и в первый раз сам ставит библиотеки.
+- `build.bat` проверяет код тестами и собирает `dist\MemeBoard-Setup.exe`.
+- `.venv\Scripts\python check_audio.py` измеряет громкость и задержку. Сначала закрой MemeBoard.
 
-Звуков в репозитории нет: добавляй свои. VB-CABLE — отдельная программа VB-Audio со своей лицензией.
+Где что лежит в папке `memeboard`:
+
+- `core.py` — загрузка, смешивание и ограничение звука, без устройств.
+- `engine.py` — микрофон, виртуальный кабель и наушники.
+- `app.py` — окно, `hotkeys.py` — клавиши, `config.py` — настройки.
+- `installer.py` — окно установки, `windows.py` — ярлыки и звуковые устройства Windows.
+
+Звуков в репозитории нет: добавляй свои.
+
+## Чужие программы
+
+VB-CABLE — программа [VB-Audio](https://vb-audio.com/Cable/) со своей лицензией (donationware). В установщик она не входит, а скачивается с сайта автора.
+
+В `MemeBoard-Setup.exe` входят Python (PSF), NumPy (BSD), PortAudio и sounddevice (MIT), soundfile (BSD), [libsndfile](https://github.com/libsndfile/libsndfile) (LGPL 2.1) и Tcl/Tk. Файл собран с помощью PyInstaller.

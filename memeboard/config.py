@@ -1,9 +1,12 @@
-"""Settings in config.json next to the program."""
+"""Settings in config.json: in the project folder, or in %APPDATA%\\MemeBoard after setup."""
 import json
 import os
+import sys
 from pathlib import Path
 
-PATH = Path(__file__).resolve().parent.parent / "config.json"
+FOLDER = (Path(os.environ["APPDATA"]) / "MemeBoard" if getattr(sys, "frozen", False)
+          else Path(__file__).resolve().parent.parent)
+PATH = FOLDER / "config.json"
 DEFAULTS = {"voice": 100, "sounds": 60, "phones_volume": 30,
             "mic": None, "phones": None, "hotkeys": True, "keys": {}}
 
@@ -35,5 +38,6 @@ def load(path=PATH):
 
 def save(config, path=PATH):
     temporary = f"{path}.tmp"
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
     Path(temporary).write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
     os.replace(temporary, path)
