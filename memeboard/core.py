@@ -152,6 +152,11 @@ class Player:
         with self.lock:
             return set(self.active)
 
+    def progress(self):
+        """How much of every playing sound is over, from 0 to 1."""
+        with self.lock:
+            return {key: position / len(data) for key, (data, position) in self.active.items()}
+
     def mix(self, count):
         out = np.zeros((count, 2), np.float32)
         with self.lock:

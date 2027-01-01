@@ -2,22 +2,22 @@
 import ctypes
 import queue
 import threading
-import tkinter as tk
 from pathlib import Path
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, messagebox
+
+import customtkinter as ctk
 
 from . import config as settings
-from .core import FORMATS, load_sound
+from . import look
+from .core import FORMATS, RATE, load_sound
 from .engine import DeviceError, Engine, list_devices, refresh_devices
 from .hotkeys import MUTE, Numpad, num_lock_on
+from .look import BACK, BAD, BOLD, CARD, DIM, FIELD, FONT, GOOD, HOVER, LINE, TEXT, WARN
+from .parts import SoundCard, VoiceWave, nice_name
 
-BACK, CARD, LIT = "#16181d", "#23262e", "#3a2f5c"
-TEXT, DIM = "#eceef2", "#9aa0ac"
-GOOD, WARN, BAD = "#4ade80", "#fbbf24", "#f87171"
-FONT = "Segoe UI"
-ICON = Path(__file__).with_name("icon.ico")
 MUTEX = "MemeBoard-single-copy"
 APP_ID = "Kotoal.MemeBoard"  # The shortcut has the same one, so the taskbar joins them.
+SIDE = 280  # Width of everything inside the right column.
 
 
 class App:
@@ -34,12 +34,8 @@ class App:
         self.quiet_ticks = 0
         self.retry_in = 0
         self.save_job = None
+        self.drawn = {}
 
-        root.title("MemeBoard")
-        root.iconbitmap(default=str(ICON))
-        root.configure(bg=BACK, padx=16, pady=14)
-        root.resizable(False, False)
-        self._style()
         self._build()
         for key, path in self.config["keys"].items():
             self._load(key, path)
@@ -54,102 +50,123 @@ class App:
 
     # Window
 
-    def _style(self):
-        style = ttk.Style()
-        style.theme_use("clam")
-        style.configure("TCombobox", fieldbackground=CARD, background=CARD, foreground=TEXT,
-                        arrowcolor=TEXT, bordercolor=CARD, lightcolor=CARD, darkcolor=CARD)
-        style.map("TCombobox", fieldbackground=[("readonly", CARD)], foreground=[("readonly", TEXT)])
-        for option, value in (("background", CARD), ("foreground", TEXT), ("selectBackground", LIT)):
-            self.root.option_add(f"*TCombobox*Listbox.{option}", value)
+    def _text(self, parent, text="", color=TEXT, size=13, font=FONT, **more):
+        return ctk.CTkLabel(parent, text=text, text_color=color, font=(font, size), **more)
 
-    def _label(self, parent, text="", color=TEXT, size=10, bold=False, **kw):
-        return tk.Label(parent, text=text, fg=color, bg=parent["bg"],
-                        font=(FONT, size, "bold" if bold else "normal"), **kw)
-
-    def _button(self, parent, text, command, **kw):
-        return tk.Button(parent, text=text, command=command, bg=CARD, fg=TEXT, bd=0,
-                         activebackground=LIT, activeforeground=TEXT, cursor="hand2",
-                         font=(FONT, 10), padx=10, pady=5, **kw)
+    def _panel(self, parent, title):
+        panel = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=18, border_width=1, border_color=LINE)
+        panel.pack(fill="x", pady=(0, 12))
+        top = ctk.CTkFrame(panel, fg_color="transparent")
+        top.pack(fill="x", padx=18, pady=(12, 4))
+        self._text(top, title, size=14, font=BOLD, height=24).pack(side="left")
+        return panel, top
 
     def _build(self):
-        self.status = self._label(self.root, size=12, bold=True, anchor="w")
-        self.status.pack(fill="x")
-        self.hint = self._label(self.root, color=DIM, anchor="w", justify="left", wraplength=560)
-        self.hint.pack(fill="x", pady=(0, 8))
-        self.meter = tk.Canvas(self.root, height=10, bg=CARD, highlightthickness=0)
-        self.meter.pack(fill="x", pady=(0, 10))
-        self.bar = self.meter.create_rectangle(0, 0, 0, 10, width=0, fill=GOOD)
+        header = ctk.CTkFrame(self.root, fg_color="transparent")
+        header.pack(fill="x", padx=27, pady=(20, 10))
+        ctk.CTkLabel(header, text="", image=look.logo(44)).pack(side="left", padx=(0, 14))
+        self._text(header, "MemeBoard", size=24, font=BOLD).pack(side="left")
+        self.status = self._text(header, font=BOLD, corner_radius=16, height=32)
+        self.status.pack(side="right")
 
-        grid = tk.Frame(self.root, bg=BACK)
+        body = ctk.CTkFrame(self.root, fg_color="transparent")
+        body.pack(padx=20, pady=(0, 10))
+        left = ctk.CTkFrame(body, fg_color="transparent")
+        left.pack(side="left", fill="y")
+        right = ctk.CTkFrame(body, fg_color="transparent")
+        right.pack(side="left", anchor="n", padx=(13, 7), pady=(7, 0))
+        self._build_cards(left)
+        self._build_side(right)
+
+    def _build_cards(self, parent):
+        grid = ctk.CTkFrame(parent, fg_color="transparent")
         grid.pack()
         self.cards = {}
         for row, keys in enumerate(("789", "456", "123")):
             for column, key in enumerate(keys):
-                self._card(grid, key).grid(row=row, column=column, padx=4, pady=4)
+                self.cards[key] = SoundCard(grid, key, self.root, self._press, self._pick, self._clear)
+                self.cards[key].grid(row=row, column=column)
+                self._show(key)
+        line = ctk.CTkFrame(parent, fg_color="transparent")
+        line.pack(side="bottom", fill="x", padx=7, pady=(0, 12))
+        line.columnconfigure((0, 1), weight=1, uniform="half")
+        self.mute = self._action(line, 1, self._mute)
+        self._action(line, 0, self.engine.stop)(look.STOP, "Стоп", "Num 0", TEXT)
 
-        line = tk.Frame(self.root, bg=BACK)
-        line.pack(fill="x", pady=(8, 10))
-        self._button(line, "Num0 — стоп", self.engine.stop).pack(side="left")
-        self.mute = self._button(line, "", self._mute, width=26)
-        self.mute.pack(side="left", padx=8)
-        self.keys_on = tk.BooleanVar(value=self.config["hotkeys"])
-        tk.Checkbutton(line, text="Клавиши включены", variable=self.keys_on, command=self._toggle,
-                       bg=BACK, fg=TEXT, selectcolor=CARD, activebackground=BACK,
-                       activeforeground=TEXT, font=(FONT, 10)).pack(side="right")
+    def _action(self, parent, column, command):
+        """A wide button: a sign, words and the key. Returns a function that changes them."""
+        frame = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=LINE,
+                             height=52, cursor="hand2")
+        frame.grid(row=0, column=column, sticky="ew", padx=(0, 7) if column == 0 else (7, 0))
+        frame.pack_propagate(False)
+        sign = self._text(frame, size=16, font=look.sign_font(self.root), width=24)
+        sign.pack(side="left", padx=(18, 8))
+        words = self._text(frame, size=14, font=BOLD)
+        words.pack(side="left")
+        key = self._text(frame, color=DIM, size=12, fg_color=FIELD, corner_radius=8, height=26)
+        key.pack(side="right", padx=14)
+        for widget in (frame, sign, words, key):
+            widget.bind("<Button-1>", lambda event: command())
+            widget.bind("<Enter>", lambda event: frame.configure(fg_color=HOVER))
+            widget.bind("<Leave>", lambda event: frame.configure(fg_color=CARD))
 
-        table = tk.Frame(self.root, bg=BACK)
-        table.pack(fill="x")
-        table.columnconfigure(1, weight=1)
+        def change(sign_text, text, key_text, color):
+            sign.configure(text=sign_text, text_color=color)
+            words.configure(text=text, text_color=color)
+            key.configure(text=key_text)
+        return change
+
+    def _build_side(self, parent):
+        panel, _ = self._panel(parent, "Голос")
+        self.wave = VoiceWave(panel, SIDE, 40, self.root)
+        self.wave.pack(padx=18)
+        self.hint = self._text(panel, color=DIM, size=12, anchor="nw", justify="left",
+                               width=SIDE, height=34, wraplength=SIDE)
+        self.hint.pack(padx=18, pady=(8, 12))
+
+        panel, _ = self._panel(parent, "Громкость")
         self.volumes = {}
-        for row, (name, text) in enumerate((("voice", "Мой голос"), ("sounds", "Мемы для друзей"),
-                                            ("phones_volume", "Мемы у меня"))):
-            self._label(table, text, anchor="w").grid(row=row, column=0, sticky="w")
-            scale = tk.Scale(table, from_=0, to=200, orient="horizontal", bg=BACK, fg=TEXT,
-                             troughcolor=CARD, highlightthickness=0, bd=0, activebackground=LIT,
-                             font=(FONT, 9))
-            scale.set(self.config[name])
-            scale.configure(command=lambda value, name=name: self._volume(name, value))
-            scale.grid(row=row, column=1, sticky="ew", padx=(12, 0))
-            self.volumes[name] = scale
+        for name, text in (("voice", "Мой голос"), ("sounds", "Мемы для друзей"), ("phones_volume", "Мемы у меня")):
+            line = ctk.CTkFrame(panel, fg_color="transparent")
+            line.pack(fill="x", padx=18)
+            self._text(line, text, height=20).pack(side="left")
+            value = self._text(line, f"{self.config[name]}%", DIM, height=20)
+            value.pack(side="right")
+            slider = ctk.CTkSlider(
+                panel, from_=0, to=200, width=SIDE + 8, height=18, fg_color=FIELD, progress_color=look.ACCENT,
+                button_color="#ffffff", button_hover_color="#ffffff",
+                command=lambda number, name=name: self._volume(name, number))
+            slider.set(self.config[name])
+            slider.pack(padx=14, pady=(2, 8))
+            self.volumes[name] = (slider, value)
+
+        panel, top = self._panel(parent, "Устройства")
+        self.keys_on = ctk.BooleanVar(value=self.config["hotkeys"])
+        ctk.CTkSwitch(top, text="Клавиши", variable=self.keys_on, command=self._toggle, font=(FONT, 13),
+                      text_color=TEXT, fg_color=FIELD, progress_color=look.ACCENT, button_color="#ffffff",
+                      button_hover_color="#ffffff", width=0).pack(side="right")
         self.choices = {}
-        for row, (name, text) in enumerate((("mic", "Микрофон"), ("phones", "Наушники")), 3):
-            self._label(table, text, anchor="w").grid(row=row, column=0, sticky="w", pady=4)
-            box = ttk.Combobox(table, state="readonly", font=(FONT, 10))
-            box.grid(row=row, column=1, sticky="ew", padx=(12, 0), pady=4)
-            box.bind("<<ComboboxSelected>>", lambda event, name=name: self._choose(name))
+        for name, text in (("mic", "Микрофон"), ("phones", "Наушники")):
+            self._text(panel, text, DIM, 12, height=18, anchor="w").pack(fill="x", padx=18)
+            box = ctk.CTkOptionMenu(
+                panel, values=[], width=SIDE, height=34, corner_radius=10, font=(FONT, 13), dropdown_font=(FONT, 13),
+                fg_color=FIELD, button_color=FIELD, button_hover_color=LINE, text_color=TEXT,
+                dropdown_fg_color=FIELD, dropdown_hover_color=LINE, dropdown_text_color=TEXT,
+                dynamic_resizing=False, command=lambda choice, name=name: self._choose(name, choice))
+            box.set("Не найдены" if name == "phones" else "Не найден")
+            box.pack(padx=18, pady=(2, 10))
             self.choices[name] = box
 
-    def _card(self, parent, key):
-        card = tk.Frame(parent, bg=CARD, width=182, height=78)
-        card.pack_propagate(False)
-        top = tk.Frame(card, bg=CARD)
-        top.pack(fill="x", padx=8, pady=(6, 0))
-        number = self._label(top, f"Num{key}", color=DIM, size=9)
-        number.pack(side="left")
-        for text, command in (("✕", self._clear), ("…", self._pick)):
-            tk.Button(top, text=text, command=lambda c=command: c(key), bg=CARD, fg=DIM, bd=0,
-                      activebackground=LIT, activeforeground=TEXT, cursor="hand2",
-                      font=(FONT, 9), padx=4, pady=0).pack(side="right")
-        name = self._label(card, anchor="w", justify="left", wraplength=164, cursor="hand2")
-        name.pack(fill="both", expand=True, padx=8, pady=(0, 6))
-        name.bind("<Button-1>", lambda event: self._press(key))
-        self.cards[key] = (card, top, number, name)
-        self._show(key)
-        return card
-
     def _show(self, key):
-        path = self.config["keys"].get(key)
-        label = self.cards[key][3]
+        path, card = self.config["keys"].get(key), self.cards[key]
         if not path:
-            label.configure(text="+ добавить звук", fg=DIM)
+            card.show("empty", "")
         elif key in self.errors:
-            label.configure(text=self.errors[key], fg=BAD)
-        elif key in self.loading:
-            label.configure(text="загружаю…", fg=DIM)
+            card.show("ready", self.errors[key], BAD)
+        elif key not in self.sounds:
+            card.show("ready", "Загружаю…", DIM)
         else:
-            stem = Path(path).stem
-            label.configure(text=stem if len(stem) <= 40 else stem[:39] + "…", fg=TEXT)
+            card.show("ready", nice_name(Path(path).stem), seconds=len(self.sounds[key]) / RATE)
 
     # Sounds
 
@@ -164,7 +181,7 @@ class App:
                 self.loaded.put((key, path, load_sound(path), None))
             except Exception as error:  # Any broken file must end up on its card.
                 missing = not Path(path).exists()
-                self.loaded.put((key, path, None, "файл не найден" if missing else f"не открылся: {error}"))
+                self.loaded.put((key, path, None, "Файл не найден" if missing else f"Не открылся: {error}"))
         threading.Thread(target=work, daemon=True).start()
 
     def _take_loaded(self):
@@ -224,7 +241,8 @@ class App:
         self._save()
 
     def _volume(self, name, value):
-        self.config[name] = int(float(value))
+        self.config[name] = round(value)
+        self.volumes[name][1].configure(text=f"{self.config[name]}%")
         self._apply_volumes()
         if self.save_job:
             self.root.after_cancel(self.save_job)
@@ -235,8 +253,8 @@ class App:
         self.engine.sound_gain = self.config["sounds"] / 100
         self.engine.phones_gain = self.config["phones_volume"] / 100
 
-    def _choose(self, name):
-        self.config[name] = self.choices[name].get()
+    def _choose(self, name, choice):
+        self.config[name] = choice
         self._save()
         self._connect()
 
@@ -275,35 +293,39 @@ class App:
         peak = self.engine.take_peak()
         self.meter_level = max(peak, self.meter_level * 0.85)
         self.quiet_ticks = 0 if peak > 0.02 else self.quiet_ticks + 1
+        self.root.after(50, self._tick)
+        if self.root.state() == "iconic":
+            return  # Nobody sees the window, leave the processor to the game.
+        self.wave.add(self.meter_level)
         self._show_status()
         muted = self.engine.phones_muted
-        self.mute.configure(text="Num .  — у меня тихо" if muted else "Num .  — у меня слышно",
-                            fg=WARN if muted else TEXT)
-        playing = self.engine.to_cable.playing()
-        for key, widgets in self.cards.items():
-            color = LIT if key in playing else CARD
-            if widgets[0]["bg"] != color:
-                for widget in (*widgets, *widgets[1].winfo_children()):
-                    widget.configure(bg=color)
-        self.root.after(50, self._tick)
+        self._once("mute", muted, lambda: self.mute(*(
+            (look.SILENT, "У меня тихо", "Num .", WARN) if muted else (look.SOUND, "У меня слышно", "Num .", TEXT))))
+        playing = self.engine.to_cable.progress()
+        for key, card in self.cards.items():
+            card.progress(playing.get(key))
+
+    def _once(self, name, value, draw):
+        """Draws only what changed: the window is refreshed twenty times a second."""
+        if self.drawn.get(name) != value:
+            self.drawn[name] = value
+            draw()
 
     def _show_status(self):
         if self.problem:
-            title, color, hint = self.problem, BAD, "Пробую подключиться снова каждые две секунды."
+            title, color, hint = "Нет звука", BAD, f"{self.problem}. Пробую подключиться снова."
         elif self.meter_level > 0.89:
             title, color, hint = "Слишком громко", WARN, "Убавь «Мой голос», иначе звук будет сжат."
         elif self.quiet_ticks < 60:
             title, color, hint = "Голос идёт", GOOD, "В игре и Discord выбери микрофон CABLE Output."
         else:
-            title, color, hint = ("Голоса не слышно", DIM, "Скажи что-нибудь. Если полоска стоит на месте, "
-                                  "проверь кнопку на проводе и выбранный микрофон.")
+            title, color, hint = ("Голоса не слышно", DIM, "Скажи что-нибудь. Если волны нет, проверь кнопку "
+                                  "на проводе и выбранный микрофон.")
         if not num_lock_on() and self.config["hotkeys"]:
             hint = "Включи Num Lock, иначе клавиши нумпада не сработают."
-        self.status.configure(text=title, fg=color)
-        self.hint.configure(text=hint)
-        width = self.meter.winfo_width() * min(self.meter_level, 1.0) ** 0.5
-        self.meter.coords(self.bar, 0, 0, width, 10)
-        self.meter.itemconfigure(self.bar, fill=WARN if self.meter_level > 0.89 else GOOD)
+        self._once("status", title, lambda: self.status.configure(
+            text=f"●  {title}", text_color=color, fg_color=look.blend(color, BACK, 0.14)))
+        self._once("hint", hint, lambda: self.hint.configure(text=hint))
 
     def _close(self):
         if messagebox.askokcancel(
@@ -333,12 +355,9 @@ def main():
     if ctypes.get_last_error() == 183:  # ERROR_ALREADY_EXISTS
         show_running()
         return
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except OSError:
-        pass
     ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
-    root = tk.Tk()
+    root = look.make_window("MemeBoard")
     App(root)
+    look.center(root)
     root.mainloop()
     del lock

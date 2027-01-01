@@ -1,10 +1,10 @@
 @echo off
 cd /d "%~dp0"
-if exist .venv\ready.txt goto run
-echo First start: installing libraries, please wait...
-python -m venv .venv || goto failed
+fc /b requirements.txt .venv\ready.txt >nul 2>nul && goto run
+echo First start or an update: installing libraries, please wait...
+if not exist .venv\Scripts\python.exe python -m venv .venv || goto failed
 .venv\Scripts\python -m pip install --disable-pip-version-check -r requirements.txt || goto failed
-echo ok> .venv\ready.txt
+copy /y requirements.txt .venv\ready.txt >nul
 :run
 start "" .venv\Scripts\pythonw.exe MemeBoard.pyw
 exit /b

@@ -14,15 +14,18 @@ import sys
 import tempfile
 import threading
 import time
-import tkinter as tk
 import urllib.request
 import webbrowser
 import zipfile
 from pathlib import Path
 
-from . import windows
-from .app import APP_ID, BACK, BAD, DIM, FONT, GOOD, ICON, LIT, MUTEX, TEXT
+import customtkinter as ctk
+
+from . import look, windows
+from .app import APP_ID, MUTEX
 from .engine import list_devices, refresh_devices
+from .look import BACK, BAD, BOLD, CARD, DIM, FONT, GOOD, LINE, TEXT
+from .parts import BigButton
 
 # This exact file was checked by hand. Any other content is refused.
 CABLE_URL = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
@@ -120,33 +123,39 @@ def install(say):
 
 
 class Window:
+    STEPS = (("Программа и ярлык", "Откроется с рабочего стола"),
+             ("Виртуальный микрофон VB-CABLE", "Бесплатный, скачается с сайта VB-Audio"),
+             ("Разрешение Windows", "Когда появится вопрос, нажми «Да»"))
+
     def __init__(self, root):
         self.root = root
         self.news = queue.Queue()
-        root.title("Установка MemeBoard")
-        root.iconbitmap(default=str(ICON))
-        root.configure(bg=BACK, padx=28, pady=22)
-        root.resizable(False, False)
+        body = ctk.CTkFrame(root, fg_color="transparent")
+        body.pack(padx=32, pady=(28, 16))
 
-        def label(text, color=TEXT, size=10, weight="normal"):
-            line = tk.Label(root, text=text, fg=color, bg=BACK, font=(FONT, size, weight),
-                            anchor="w", justify="left", wraplength=420)
-            line.pack(fill="x", pady=(0, 10))
-            return line
+        def text(parent, words, size=13, color=TEXT, font=FONT, **more):
+            return ctk.CTkLabel(parent, text=words, text_color=color, font=(font, size), **more)
 
-        label("MemeBoard", size=18, weight="bold")
-        label("Мемы на клавишах Num1–Num9 для игр и Discord.")
-        label("Кнопка поставит программу, ярлык на рабочий стол и виртуальный микрофон VB-CABLE. "
-              "Это бесплатная программа VB-Audio, она скачается с их сайта. "
-              "Windows спросит разрешение, нажми «Да».", DIM)
-        self.button = tk.Button(root, text="Установить и запустить", command=self.start, bg=LIT, fg=TEXT,
-                                activebackground=LIT, activeforeground=TEXT, disabledforeground=DIM, bd=0,
-                                cursor="hand2", font=(FONT, 12, "bold"), padx=18, pady=10)
-        self.button.pack(fill="x", pady=(6, 14))
-        self.status = label("", DIM)
+        ctk.CTkLabel(body, text="", image=look.logo(84)).pack()
+        text(body, "MemeBoard", 28, font=BOLD).pack(pady=(10, 0))
+        text(body, "Мемы на клавишах для игр и Discord", 14, DIM).pack(pady=(0, 18))
+        panel = ctk.CTkFrame(body, fg_color=CARD, corner_radius=18, border_width=1, border_color=LINE)
+        panel.pack(fill="x", pady=(0, 18))
+        for number, (title, about) in enumerate(self.STEPS):
+            line = ctk.CTkFrame(panel, fg_color="transparent")
+            line.pack(fill="x", padx=18, pady=(14 if number == 0 else 0, 14))
+            color = look.gradient_color(number / 2)
+            text(line, str(number + 1), 14, color, BOLD, width=32, height=32, corner_radius=10,
+                 fg_color=look.blend(color, CARD, 0.2)).pack(side="left", padx=(0, 14))
+            text(line, title, 14, font=BOLD, height=18, anchor="w").pack(fill="x")
+            text(line, about, 12, DIM, height=16, anchor="w").pack(fill="x")
+        self.button = BigButton(body, "Установить и запустить", self.start, 380, 54, root, BACK)
+        self.button.pack()
+        self.status = text(body, "", 13, DIM, wraplength=380, height=54)
+        self.status.pack(pady=(8, 0))
 
     def start(self):
-        self.button.configure(state="disabled")
+        self.button.enable(False, "Устанавливаю…")
         threading.Thread(target=self._work, daemon=True).start()
         self._listen()
 
@@ -166,20 +175,17 @@ class Window:
                 self.root.destroy()
                 return
             text, color, page = item
-            self.status.configure(text=text, fg=color)
+            self.status.configure(text=text, text_color=color)
             if page:
                 webbrowser.open(page)
             if color == BAD:
-                self.button.configure(state="normal")
+                self.button.enable(True, "Попробовать ещё раз")
                 return
         self.root.after(100, self._listen)
 
 
 def main():
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(1)
-    except OSError:
-        pass
-    root = tk.Tk()
+    root = look.make_window("Установка MemeBoard")
     Window(root)
+    look.center(root)
     root.mainloop()

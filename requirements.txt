@@ -1,3 +1,5 @@
 numpy>=2.0
 sounddevice>=0.5
 soundfile>=0.13
+customtkinter>=6.0
+pillow>=11.0
