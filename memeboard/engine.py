@@ -150,6 +150,6 @@ class Engine:
         self.to_cable.play(key, data)
         self.to_phones.play(key, data)
 
-    def stop(self):
-        self.to_cable.stop()
-        self.to_phones.stop()
+    def stop(self, key=None):
+        self.to_cable.stop(key)
+        self.to_phones.stop(key)

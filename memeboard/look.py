@@ -142,10 +142,21 @@ def card(width, height, margin, radius, kind, back):
 
 
 @lru_cache(maxsize=None)
-def key_cap(size, color, back):
-    """A small keyboard key with the number of the card on it."""
-    layer = shape((size, size), (0, 0, size, size), size * 0.3, blend(color, CARD, 0.2), blend(color, CARD, 0.45))
-    return ImageTk.PhotoImage(layer)
+def key_cap(width, height, kind, color):
+    """A small keyboard key. `kind` is set, hover, empty, waiting or playing."""
+    size, box, radius = (width, height), (0, 0, width, height), height * 0.3
+    if kind == "waiting":
+        picture = gradient(width, height).convert("RGBA")
+        picture.putalpha(rounded_mask(size, box, radius))
+    elif kind == "playing":
+        picture = Image.new("RGBA", size, "#ffffff")
+        picture.putalpha(rounded_mask(size, box, radius).point(lambda value: value * 0.25))
+    elif kind == "empty":
+        picture = shape(size, box, radius, FIELD, blend("#ffffff", FIELD, 0.1))
+    else:
+        light = 0.15 if kind == "hover" else 0
+        picture = shape(size, box, radius, blend(color, CARD, 0.2 + light), blend(color, CARD, 0.45 + light))
+    return ImageTk.PhotoImage(picture)
 
 
 @lru_cache(maxsize=None)

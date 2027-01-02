@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
-from memeboard.core import (RATE, Limiter, MicBuffer, Player, level_out,
+from memeboard.core import (RATE, Clip, Limiter, MicBuffer, Player, level_out,
                             load_sound, resample)
 
 
@@ -128,3 +128,32 @@ def test_limiter_leaves_quiet_sound_alone_and_holds_the_ceiling():
     for _ in range(100):
         out = limiter.process(quiet)
     assert np.allclose(out, 0.3)
+
+
+def test_clip_sounds_the_same_and_takes_half_the_memory():
+    data = (np.random.default_rng(1).normal(0, 0.4, (5000, 2))).astype(np.float32)  # Louder than 1.0 at times.
+    clip = Clip(data)
+    assert len(clip) == 5000 and clip.samples.nbytes * 2 == data.nbytes
+    assert clip[10:20].dtype == np.float32
+    assert np.max(np.abs(clip[0:5000] - data)) < 1e-4
+    assert np.all(Clip(np.zeros((10, 2), np.float32))[0:10] == 0)
+
+    plain, packed = Player(), Player()
+    plain.play("a", data)
+    packed.play("a", clip)
+    for _ in range(3):
+        assert np.allclose(plain.mix(480), packed.mix(480), atol=1e-4)
+    plain.stop()
+    packed.stop()
+    assert np.allclose(plain.mix(480), packed.mix(480), atol=1e-4)
+
+
+def test_one_sound_can_be_stopped_alone():
+    player = Player()
+    for key in ("a", "b"):
+        player.play(key, np.ones((RATE, 2), np.float32))
+    player.stop("a")
+    player.stop("nothing like this")
+    assert player.playing() == {"b"}
+    player.stop()
+    assert player.playing() == set()

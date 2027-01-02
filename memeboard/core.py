@@ -55,6 +55,23 @@ def load_sound(path):
     return level_out(resample(data, rate))
 
 
+class Clip:
+    """A loaded sound that takes half the memory, because there may be many of them.
+
+    A slice of it is the usual float32, so a player does not see the difference.
+    """
+
+    def __init__(self, data):
+        self.scale = np.float32(max(float(np.max(np.abs(data), initial=0)), 1e-9) / 32767)
+        self.samples = np.round(data / self.scale).astype(np.int16)
+
+    def __len__(self):
+        return len(self.samples)
+
+    def __getitem__(self, part):
+        return self.samples[part] * self.scale
+
+
 class MicBuffer:
     """Carries the voice between two devices whose clocks never match exactly.
 
@@ -133,10 +150,11 @@ class Player:
             self._fade(key)
             self.active[key] = [data, 0]
 
-    def stop(self):
+    def stop(self, key=None):
+        """Without a key it stops everything."""
         with self.lock:
-            for key in list(self.active):
-                self._fade(key)
+            for one in list(self.active) if key is None else [key]:
+                self._fade(one)
 
     def _fade(self, key):
         old = self.active.pop(key, None)

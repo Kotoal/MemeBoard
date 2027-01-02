@@ -2,6 +2,7 @@
 import ctypes
 import queue
 import threading
+import time
 from pathlib import Path
 from tkinter import filedialog, messagebox
 
@@ -9,15 +10,36 @@ import customtkinter as ctk
 
 from . import config as settings
 from . import look
-from .core import FORMATS, RATE, load_sound
+from .core import FORMATS, RATE, Clip, load_sound
 from .engine import DeviceError, Engine, list_devices, refresh_devices
-from .hotkeys import MUTE, Numpad, num_lock_on
-from .look import BACK, BAD, BOLD, CARD, DIM, FIELD, FONT, GOOD, HOVER, LINE, TEXT, WARN
-from .parts import SoundCard, VoiceWave, nice_name
+from .hotkeys import BACKSPACE, ESCAPE, Hotkeys, key_name, needs_num_lock, num_lock_on
+from .look import BACK, BAD, BOLD, CARD, DIM, FIELD, FONT, GOOD, LINE, TEXT, WARN
+from .parts import ActionButton, AddCard, Card, ScrollArea, SoundCard, VoiceWave, nice_name
 
 MUTEX = "MemeBoard-single-copy"
 APP_ID = "Kotoal.MemeBoard"  # The shortcut has the same one, so the taskbar joins them.
 SIDE = 280  # Width of everything inside the right column.
+COLUMNS, ROWS = 3, 3  # How many cards are seen at once, the rest can be scrolled to.
+
+
+class Sound:
+    """One sound of the board: its file, its key and its card."""
+
+    def __init__(self, path, key=None):
+        self.path, self.key = path, tuple(key) if key else None
+        self.data = self.error = self.card = None
+
+    @property
+    def name(self):
+        return nice_name(Path(self.path).stem)
+
+
+class Action:
+    """A button that has a key of its own, like a sound does."""
+
+    def __init__(self, setting, key, run):
+        self.setting, self.key, self.run = setting, tuple(key) if key else None, run
+        self.card = None
 
 
 class App:
@@ -25,10 +47,14 @@ class App:
         self.root = root
         self.config = settings.load()
         self.engine = Engine()
-        self.sounds = {}
-        self.errors = {}
-        self.loading = set()
-        self.loaded = queue.Queue()
+        self.board = [Sound(**item) for item in self.config["board"]]
+        self.stop = Action("stop_key", self.config["stop_key"], self.engine.stop)
+        self.mute = Action("mute_key", self.config["mute_key"], self._mute)
+        self.to_load, self.loaded = queue.Queue(), queue.Queue()
+        self.waiting = None  # The sound or action that is getting a new key.
+        self.caught = queue.Queue()
+        self.note, self.note_until = "", 0.0
+        self.lit = set()
         self.problem = None
         self.meter_level = 0.0
         self.quiet_ticks = 0
@@ -36,15 +62,19 @@ class App:
         self.save_job = None
         self.drawn = {}
 
+        self.hotkeys = Hotkeys(self._pressed)
+        self.hotkeys.enabled = self.config["hotkeys"]
         self._build()
-        for key, path in self.config["keys"].items():
-            self._load(key, path)
+        for sound in self.board:
+            self._load(sound)
+        for _ in range(2):
+            threading.Thread(target=self._loader, daemon=True).start()
         self._apply_volumes()
         self._connect()
 
-        self.numpad = Numpad(self._key)
-        self.numpad.enabled = self.config["hotkeys"]
-        self.numpad.start()
+        self._bind_keys()
+        self.hotkeys.start()
+        root.bind("<Button-1>", lambda event: self._stop_waiting(), add="+")
         root.protocol("WM_DELETE_WINDOW", self._close)
         root.after(50, self._tick)
 
@@ -68,53 +98,50 @@ class App:
         self._text(header, "MemeBoard", size=24, font=BOLD).pack(side="left")
         self.status = self._text(header, font=BOLD, corner_radius=16, height=32)
         self.status.pack(side="right")
+        # The adding card is out of sight when there are many sounds, this button never is.
+        ctk.CTkButton(header, text="+  Добавить звук", command=self._add, width=0, height=32, corner_radius=16,
+                      font=(BOLD, 13), fg_color=FIELD, hover_color=LINE, text_color=TEXT).pack(side="right", padx=10)
 
         body = ctk.CTkFrame(self.root, fg_color="transparent")
         body.pack(padx=20, pady=(0, 10))
         left = ctk.CTkFrame(body, fg_color="transparent")
         left.pack(side="left", fill="y")
         right = ctk.CTkFrame(body, fg_color="transparent")
-        right.pack(side="left", anchor="n", padx=(13, 7), pady=(7, 0))
+        right.pack(side="left", anchor="n", padx=(5, 7), pady=(7, 0))
         self._build_cards(left)
         self._build_side(right)
 
     def _build_cards(self, parent):
-        grid = ctk.CTkFrame(parent, fg_color="transparent")
-        grid.pack()
-        self.cards = {}
-        for row, keys in enumerate(("789", "456", "123")):
-            for column, key in enumerate(keys):
-                self.cards[key] = SoundCard(grid, key, self.root, self._press, self._pick, self._clear)
-                self.cards[key].grid(row=row, column=column)
-                self._show(key)
+        self.area = ScrollArea(parent, COLUMNS * Card.WIDTH, ROWS * Card.HEIGHT, self.root)
+        self.area.pack()
+        self.add_card = AddCard(self.area.inside, self.root, self._add)
+        for sound in self.board:
+            self._make_card(sound)
+        self._arrange()
+
         line = ctk.CTkFrame(parent, fg_color="transparent")
-        line.pack(side="bottom", fill="x", padx=7, pady=(0, 12))
+        line.pack(side="bottom", fill="x", padx=(7, 7 + ScrollArea.BAR), pady=(0, 12))
         line.columnconfigure((0, 1), weight=1, uniform="half")
-        self.mute = self._action(line, 1, self._mute)
-        self._action(line, 0, self.engine.stop)(look.STOP, "Стоп", "Num 0", TEXT)
+        for column, action in enumerate((self.stop, self.mute)):
+            action.card = ActionButton(line, self.root, action.run, lambda action=action: self._assign(action))
+            action.card.grid(row=0, column=column, sticky="ew", padx=(0, 7) if column == 0 else (7, 0))
+            self._show_key(action)
+        self.stop.card.show(look.STOP, "Стоп")
 
-    def _action(self, parent, column, command):
-        """A wide button: a sign, words and the key. Returns a function that changes them."""
-        frame = ctk.CTkFrame(parent, fg_color=CARD, corner_radius=16, border_width=1, border_color=LINE,
-                             height=52, cursor="hand2")
-        frame.grid(row=0, column=column, sticky="ew", padx=(0, 7) if column == 0 else (7, 0))
-        frame.pack_propagate(False)
-        sign = self._text(frame, size=16, font=look.sign_font(self.root), width=24)
-        sign.pack(side="left", padx=(18, 8))
-        words = self._text(frame, size=14, font=BOLD)
-        words.pack(side="left")
-        key = self._text(frame, color=DIM, size=12, fg_color=FIELD, corner_radius=8, height=26)
-        key.pack(side="right", padx=14)
-        for widget in (frame, sign, words, key):
-            widget.bind("<Button-1>", lambda event: command())
-            widget.bind("<Enter>", lambda event: frame.configure(fg_color=HOVER))
-            widget.bind("<Leave>", lambda event: frame.configure(fg_color=CARD))
+    def _make_card(self, sound):
+        sound.card = SoundCard(
+            self.area.inside, self.root, play=lambda: self._play(sound), assign=lambda: self._assign(sound),
+            pick=lambda: self._pick(sound), remove=lambda: self._remove(sound))
+        self._show(sound)
+        self._show_key(sound)
 
-        def change(sign_text, text, key_text, color):
-            sign.configure(text=sign_text, text_color=color)
-            words.configure(text=text, text_color=color)
-            key.configure(text=key_text)
-        return change
+    def _arrange(self):
+        """Puts the cards in rows, the adding card is always the last."""
+        for place, card in enumerate([*(sound.card for sound in self.board), self.add_card]):
+            card.grid(row=place // COLUMNS, column=place % COLUMNS)
+            if card is not self.add_card:
+                card.paint(look.gradient_color(place % 9 / 8))
+        self.root.after_idle(self.area.fit)
 
     def _build_side(self, parent):
         panel, _ = self._panel(parent, "Голос")
@@ -157,87 +184,144 @@ class App:
             box.pack(padx=18, pady=(2, 10))
             self.choices[name] = box
 
-    def _show(self, key):
-        path, card = self.config["keys"].get(key), self.cards[key]
-        if not path:
-            card.show("empty", "")
-        elif key in self.errors:
-            card.show("ready", self.errors[key], BAD)
-        elif key not in self.sounds:
-            card.show("ready", "Загружаю…", DIM)
+    def _show(self, sound):
+        if sound.error:
+            sound.card.show(sound.error, BAD)
+        elif sound.data is None:
+            sound.card.show("Загружаю…", DIM)
         else:
-            card.show("ready", nice_name(Path(path).stem), seconds=len(self.sounds[key]) / RATE)
+            sound.card.show(sound.name, seconds=len(sound.data) / RATE)
 
     # Sounds
 
-    def _load(self, key, path):
-        self.sounds.pop(key, None)
-        self.errors.pop(key, None)
-        self.loading.add(key)
-        self._show(key)
+    def _load(self, sound):
+        sound.data = sound.error = None
+        self._show(sound)
+        self.to_load.put((sound, sound.path))
 
-        def work():
+    def _loader(self):
+        """Works on its own thread, so it only passes the results on."""
+        while True:
+            sound, path = self.to_load.get()
+            data = error = None
             try:
-                self.loaded.put((key, path, load_sound(path), None))
-            except Exception as error:  # Any broken file must end up on its card.
-                missing = not Path(path).exists()
-                self.loaded.put((key, path, None, "Файл не найден" if missing else f"Не открылся: {error}"))
-        threading.Thread(target=work, daemon=True).start()
+                data = Clip(load_sound(path))
+            except Exception as problem:  # Any broken file must end up on its card.
+                error = f"Не открылся: {problem}" if Path(path).exists() else "Файл не найден"
+            self.loaded.put((sound, path, data, error))
 
     def _take_loaded(self):
         while not self.loaded.empty():
-            key, path, data, error = self.loaded.get()
-            if self.config["keys"].get(key) != path:
-                continue  # Another file was chosen while this one was loading.
-            self.loading.discard(key)
-            if error:
-                self.errors[key] = error
-            else:
-                self.sounds[key] = data
-            self._show(key)
+            sound, path, data, error = self.loaded.get()
+            if sound in self.board and sound.path == path:  # It may be replaced or removed by now.
+                sound.data, sound.error = data, error
+                self._show(sound)
 
-    def _pick(self, key):
-        path = filedialog.askopenfilename(
-            parent=self.root, title=f"Звук для Num{key}",
-            filetypes=[("Звуки", " ".join(f"*.{f}" for f in FORMATS))])
+    FILES = [("Звуки", " ".join(f"*.{f}" for f in FORMATS))]
+
+    def _add(self):
+        paths = filedialog.askopenfilenames(parent=self.root, title="Новые звуки", filetypes=self.FILES)
+        added = [Sound(path) for path in paths]
+        for sound in added:
+            self.board.append(sound)
+            self._make_card(sound)
+            self._load(sound)
+        if added:
+            self._arrange()
+            self.area.to_end()
+            self._save()
+        if len(added) == 1:
+            self._assign(added[0])
+
+    def _pick(self, sound):
+        path = filedialog.askopenfilename(parent=self.root, title=f"Вместо «{sound.name}»", filetypes=self.FILES)
         if path:
-            self.config["keys"][key] = path
-            self._load(key, path)
+            sound.path = path
+            self._load(sound)
             self._save()
 
-    def _clear(self, key):
-        self.config["keys"].pop(key, None)
-        self.sounds.pop(key, None)
-        self.errors.pop(key, None)
-        self.loading.discard(key)
-        self._show(key)
+    def _remove(self, sound):
+        if self.waiting is sound:
+            self._stop_waiting()
+        self.board.remove(sound)
+        self.engine.stop(sound)
+        self.lit.discard(sound)
+        sound.card.destroy()
+        self._arrange()
+        self._bind_keys()
         self._save()
 
-    def _press(self, key):
-        if key in self.sounds:
-            self.engine.play(key, self.sounds[key])
-        elif key not in self.loading:
-            self._pick(key)
+    def _play(self, sound):
+        if sound.data is not None:
+            self.engine.play(sound, sound.data)
+        elif sound.error:
+            self._pick(sound)
 
     def _mute(self):
         self.engine.phones_muted = not self.engine.phones_muted
 
-    def _key(self, digit):
+    # Keys
+
+    def _pressed(self, target):
         """Called from the keyboard thread, so it must not touch the window."""
-        if digit == 0:
-            self.engine.stop()
+        if isinstance(target, Action):
+            target.run()
+        elif target.data is not None:
+            self.engine.play(target, target.data)
+
+    def _bind_keys(self):
+        self.hotkeys.bindings = {
+            target.key: target for target in (*self.board, self.stop, self.mute) if target.key}
+
+    def _show_key(self, target):
+        target.card.show_key(key_name(target.key) if target.key else None, waiting=target is self.waiting)
+
+    def _assign(self, target):
+        """Waits for a key. What was pressed arrives in `caught` from the keyboard thread."""
+        self._stop_waiting()
+        self.caught = queue.Queue()
+        self.waiting = target
+        self.hotkeys.catch(self.caught.put)
+        self._show_key(target)
+
+    def _stop_waiting(self):
+        target, self.waiting = self.waiting, None
+        if target:
+            self.hotkeys.catch(None)
+            self._show_key(target)
+
+    def _take_caught(self):
+        if not self.waiting:
             return
-        if digit == MUTE:
-            self._mute()
-            return
-        data = self.sounds.get(str(digit))
-        if data is not None:
-            self.engine.play(str(digit), data)
+        if not self._in_front():
+            self._stop_waiting()  # The next key is meant for another program.
+        elif not self.caught.empty():
+            key, target = self.caught.get(), self.waiting
+            self._stop_waiting()
+            if key != (ESCAPE,):
+                self._set_key(target, None if key == (BACKSPACE,) else key)
+
+    def _in_front(self):
+        user32 = ctypes.WinDLL("user32")
+        user32.GetForegroundWindow.restype = user32.GetParent.restype = ctypes.c_void_p
+        return user32.GetForegroundWindow() == user32.GetParent(ctypes.c_void_p(self.root.winfo_id()))
+
+    def _set_key(self, target, key):
+        for other in (*self.board, self.stop, self.mute):
+            if key and other.key == key and other is not target:
+                other.key = None
+                self._show_key(other)
+                name = f"у «{other.name}»" if isinstance(other, Sound) else "у кнопки"
+                self.note, self.note_until = f"{key_name(key)} раньше была {name}, теперь она здесь.", time.time() + 6
+        target.key = key
+        self._show_key(target)
+        self._bind_keys()
+        self._save()
 
     # Settings
 
     def _toggle(self):
-        self.numpad.enabled = self.config["hotkeys"] = self.keys_on.get()
+        self.hotkeys.enabled = self.config["hotkeys"] = self.keys_on.get()
         self._save()
 
     def _volume(self, name, value):
@@ -260,6 +344,9 @@ class App:
 
     def _save(self):
         self.save_job = None
+        self.config["board"] = [{"path": sound.path, "key": sound.key} for sound in self.board]
+        for action in (self.stop, self.mute):
+            self.config[action.setting] = action.key
         try:
             settings.save(self.config)
         except OSError as error:
@@ -286,6 +373,7 @@ class App:
 
     def _tick(self):
         self._take_loaded()
+        self._take_caught()
         self.retry_in -= 1
         if self.retry_in <= 0 and not self.engine.healthy():
             self._connect(refresh=True)
@@ -299,11 +387,13 @@ class App:
         self.wave.add(self.meter_level)
         self._show_status()
         muted = self.engine.phones_muted
-        self._once("mute", muted, lambda: self.mute(*(
-            (look.SILENT, "У меня тихо", "Num .", WARN) if muted else (look.SOUND, "У меня слышно", "Num .", TEXT))))
+        self._once("mute", muted, lambda: self.mute.card.show(*(
+            (look.SILENT, "У меня тихо", WARN) if muted else (look.SOUND, "У меня слышно"))))
         playing = self.engine.to_cable.progress()
-        for key, card in self.cards.items():
-            card.progress(playing.get(key))
+        for sound in self.lit | playing.keys():
+            if sound in self.board:
+                sound.card.progress(playing.get(sound))
+        self.lit = set(playing)
 
     def _once(self, name, value, draw):
         """Draws only what changed: the window is refreshed twenty times a second."""
@@ -321,7 +411,11 @@ class App:
         else:
             title, color, hint = ("Голоса не слышно", DIM, "Скажи что-нибудь. Если волны нет, проверь кнопку "
                                   "на проводе и выбранный микрофон.")
-        if not num_lock_on() and self.config["hotkeys"]:
+        if self.waiting:
+            hint = "Нажми клавишу, кнопку мыши или сочетание. Esc — отмена, Backspace — убрать клавишу."
+        elif time.time() < self.note_until:
+            hint = self.note
+        elif self.config["hotkeys"] and any(map(needs_num_lock, self.hotkeys.bindings)) and not num_lock_on():
             hint = "Включи Num Lock, иначе клавиши нумпада не сработают."
         self._once("status", title, lambda: self.status.configure(
             text=f"●  {title}", text_color=color, fg_color=look.blend(color, BACK, 0.14)))
